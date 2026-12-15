@@ -663,16 +663,42 @@
     return `${years} tahun ${months} bulan`;
   }
 
-  function validateWizardPanel(panel) {
-    const controls = panel.querySelectorAll("input, select, textarea");
-    for (const control of controls) {
-      if (!control.checkValidity()) {
-        control.reportValidity();
-        control.focus();
-        return false;
+  async function validateWizardPanel(panel) {
+    const invalidControls = [...panel.querySelectorAll("input, select, textarea")]
+      .filter((control) => !control.checkValidity() || (control.required && !control.value.trim()));
+    if (!invalidControls.length) return true;
+
+    const missing = [];
+    const invalid = [];
+    invalidControls.forEach((control) => {
+      const label = control.closest("label");
+      const fieldName = label?.querySelector("span")?.textContent || control.name;
+      if (control.required && !control.value.trim()) {
+        missing.push(fieldName);
+      } else if (control.name === "nik" && !/^\d{16}$/.test(control.value.trim())) {
+        invalid.push(`${fieldName} harus terdiri dari 16 digit angka`);
+      } else {
+        invalid.push(`${fieldName} perlu diperiksa`);
       }
+    });
+
+    const messages = [];
+    if (missing.length) messages.push(`Belum diisi: ${missing.join(", ")}`);
+    if (invalid.length) messages.push(`Format tidak valid: ${invalid.join(", ")}`);
+    const firstInvalid = invalidControls[0];
+    if (window.Swal) {
+      await window.Swal.fire({
+        target: modalContainer,
+        icon: "warning",
+        title: "Periksa formulir",
+        text: messages.join(". "),
+        confirmButtonColor: "#0f766e",
+      });
+    } else {
+      window.alert(messages.join(". "));
     }
-    return true;
+    firstInvalid.focus();
+    return false;
   }
 
   function renderFormWizard() {
@@ -692,6 +718,7 @@
     });
 
     const form = element("form", "rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8");
+    form.noValidate = true;
     form.appendChild(element("div", "mb-6 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-5 text-amber-800", "Data disimpan hanya pada browser/perangkat ini. Jangan masukkan data pasien nyata tanpa perlindungan dan otorisasi yang sesuai."));
     const panels = stepLabels.map((label, index) => {
       const panel = element("section", index === 0 ? "" : "hidden");
@@ -769,10 +796,10 @@
     append(panels[2], clinicalFields);
 
     const navigation = element("div", "mt-8 flex flex-col-reverse gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:items-center sm:justify-between");
-    const backButton = button("Kembali", "rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600 transition hover:bg-slate-50");
+    const backButton = button("Sebelumnya", "rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600 transition hover:bg-slate-50");
     const backToDashboard = button("Kembali ke Dashboard", "rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600 transition hover:bg-slate-50", "dashboard");
-    const nextButton = button("Lanjutkan", "rounded-lg bg-clinic-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-clinic-800");
-    const submitButton = element("button", "rounded-lg bg-clinic-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-clinic-800", "Simpan Data Pasien");
+    const nextButton = button("Selanjutnya", "rounded-lg bg-clinic-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-clinic-800");
+    const submitButton = element("button", "rounded-lg bg-clinic-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-clinic-800", "Simpan Rekam Medis");
     submitButton.type = "submit";
     const leftActions = element("div", "flex flex-col gap-3 sm:flex-row");
     const rightActions = element("div", "flex justify-end");
@@ -822,13 +849,13 @@
         showAlert({ icon: "error", title: "Nomor RM gagal dibuat", text: error.message });
       }
     });
-    nextButton.addEventListener("click", () => {
-      if (validateWizardPanel(panels[currentStep - 1])) updateStep(currentStep + 1);
+    nextButton.addEventListener("click", async () => {
+      if (await validateWizardPanel(panels[currentStep - 1])) updateStep(currentStep + 1);
     });
     backButton.addEventListener("click", () => updateStep(Math.max(1, currentStep - 1)));
-    form.addEventListener("submit", (event) => {
+    form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (currentStep !== panels.length || !validateWizardPanel(panels[currentStep - 1])) return;
+      if (currentStep !== panels.length || !(await validateWizardPanel(panels[currentStep - 1]))) return;
       const data = new FormData(form);
       try {
         const patients = readPatients();
@@ -878,10 +905,30 @@
         });
         savePatients(patients);
       } catch (error) {
-        showAlert({ icon: "error", title: "Gagal menyimpan pasien", text: error.message });
+        if (window.Swal) {
+          await window.Swal.fire({
+            target: modalContainer,
+            icon: "error",
+            title: "Gagal menyimpan rekam medis",
+            text: error.message,
+            confirmButtonColor: "#0f766e",
+          });
+        } else {
+          window.alert(`Gagal menyimpan rekam medis: ${error.message}`);
+        }
         return;
       }
-      showAlert({ icon: "success", title: "Pasien tersimpan", text: "Data pasien berhasil disimpan di localStorage." });
+      if (window.Swal) {
+        await window.Swal.fire({
+          target: modalContainer,
+          icon: "success",
+          title: "Rekam medis tersimpan",
+          text: "Data pasien berhasil disimpan di localStorage.",
+          confirmButtonColor: "#0f766e",
+        });
+      } else {
+        window.alert("Rekam medis berhasil disimpan di localStorage.");
+      }
       setPage("dashboard");
     });
     updateStep(1);
