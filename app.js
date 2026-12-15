@@ -1,35 +1,413 @@
 (() => {
+  const STORAGE_KEY = "rme_pasien_anggi";
   const app = document.getElementById("app-content");
   const modalContainer = document.getElementById("modal-container");
   const menu = document.getElementById("primary-menu");
   const menuButton = document.getElementById("mobile-menu-button");
-  const patients = [
-    { id: "P-001", name: "Dewi Lestari", gender: "Perempuan", age: 32, visit: "Hari ini" },
-    { id: "P-002", name: "Budi Santoso", gender: "Laki-laki", age: 45, visit: "Kemarin" },
-    { id: "P-003", name: "Siti Rahmawati", gender: "Perempuan", age: 27, visit: "12 Jun 2025" },
-  ];
   let currentPage = "dashboard";
+  let clockInterval = null;
+  let clockElement = null;
+  let dateElement = null;
 
-  const icon = (name, classes = "h-5 w-5") => {
-    const paths = {
-      patients: '<path stroke-linecap="round" stroke-linejoin="round" d="M16 19h6v-1a4 4 0 0 0-6.7-2.9M16 19H8m8 0v-1c0-.7-.2-1.4-.5-2M8 19H2v-1a4 4 0 0 1 6.7-2.9M8 19v-1c0-.7.2-1.4.5-2m0 0a6 6 0 0 1 11 0M15 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM6 9a2 2 0 1 1 0-4m12 4a2 2 0 1 0 0-4"/>',
-      calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path stroke-linecap="round" d="M16 3v4M8 3v4M3 11h18"/>',
-      plus: '<path stroke-linecap="round" d="M12 5v14M5 12h14"/>',
-      search: '<circle cx="11" cy="11" r="7"/><path stroke-linecap="round" d="m20 20-4-4"/>',
-      arrow: '<path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14m-6-6 6 6-6 6"/>',
-    };
-    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" class="${classes}" aria-hidden="true">${paths[name] || ""}</svg>`;
-  };
+  function element(tag, classes = "", text = null) {
+    const node = document.createElement(tag);
+    if (classes) node.className = classes;
+    if (text !== null) node.textContent = text;
+    return node;
+  }
 
-  const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  })[char]);
+  function append(parent, ...children) {
+    children.forEach((child) => parent.appendChild(child));
+    return parent;
+  }
+
+  function button(label, classes, page) {
+    const node = element("button", classes, label);
+    node.type = "button";
+    node.dataset.page = page;
+    return node;
+  }
+
+  function readPatients() {
+    let raw;
+    try {
+      raw = window.localStorage.getItem(STORAGE_KEY);
+    } catch (error) {
+      throw new Error(`LocalStorage tidak dapat dibaca: ${error.message}`);
+    }
+    if (raw === null) return [];
+
+    let patients;
+    try {
+      patients = JSON.parse(raw);
+    } catch (error) {
+      throw new Error(`Data pasien di localStorage bukan JSON yang valid: ${error.message}`);
+    }
+    if (!Array.isArray(patients)) {
+      throw new Error(`Data pada "${STORAGE_KEY}" harus berupa array JSON.`);
+    }
+    return patients;
+  }
+
+  function savePatients(patients) {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(patients));
+    } catch (error) {
+      throw new Error(`Data pasien gagal disimpan ke localStorage: ${error.message}`);
+    }
+  }
+
+  function firstValue(patient, keys) {
+    for (const key of keys) {
+      const value = patient[key];
+      if (value !== undefined && value !== null && String(value).trim() !== "") return value;
+    }
+    return "";
+  }
+
+  function patientName(patient) {
+    return String(firstValue(patient, ["nama", "name", "namaPasien"]) || "Tanpa nama");
+  }
+
+  function patientId(patient, index) {
+    return String(firstValue(patient, ["id", "idPasien", "nomorRM", "noRM"]) || `P-${String(index + 1).padStart(3, "0")}`);
+  }
+
+  function patientDate(patient) {
+    const raw = firstValue(patient, ["tanggalMasuk", "tanggal_masuk", "tanggal", "createdAt", "created_at"]);
+    if (!raw) return null;
+    const value = String(raw).trim();
+    const dateOnly = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const date = dateOnly
+      ? new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]))
+      : new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+
+  function dateKey(date) {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  }
+
+  function patientsForToday(patients) {
+    const today = dateKey(new Date());
+    return patients
+      .map((patient, index) => ({ patient, index, date: patientDate(patient) }))
+      .filter((entry) => entry.date && dateKey(entry.date) === today)
+      .sort((a, b) => b.date - a.date);
+  }
+
+  function patientConsciousness(patient) {
+    return String(firstValue(patient, ["tingkatKesadaran", "kesadaran", "statusKesadaran"]) || "Tidak dicatat").trim();
+  }
+
+  function patientProviders(patient) {
+    const fields = ["dokter", "namaDokter", "dokterPenanggungJawab", "tenagaKesehatan", "petugasMedis", "tenagaKesehatanMenangani", "staff"];
+    const names = [];
+    fields.forEach((field) => {
+      const value = patient[field];
+      if (Array.isArray(value)) value.forEach((name) => names.push(String(name).trim()));
+      else if (value !== undefined && value !== null) names.push(...String(value).split(",").map((name) => name.trim()));
+    });
+    return names.filter(Boolean);
+  }
+
+  function providerCount(todayPatients) {
+    const unique = new Set();
+    todayPatients.forEach(({ patient }) => {
+      patientProviders(patient).forEach((name) => unique.add(name.toLocaleLowerCase("id")));
+    });
+    return unique.size;
+  }
+
+  function showAlert(options) {
+    if (window.Swal) {
+      window.Swal.fire({ target: modalContainer, confirmButtonColor: "#0f766e", ...options });
+    } else {
+      window.alert(options.text || options.title || "Terjadi kesalahan.");
+    }
+  }
+
+  function showStorageError(error) {
+    console.error(error);
+    app.replaceChildren();
+    append(app,
+      element("section", "rounded-2xl border border-red-200 bg-white p-6 shadow-sm", null),
+    );
+    const panel = app.firstElementChild;
+    append(panel,
+      element("h1", "text-xl font-bold text-red-700", "Data pasien tidak dapat dimuat"),
+      element("p", "mt-2 text-sm leading-6 text-slate-600", error.message),
+      element("p", "mt-3 text-sm text-slate-500", `Periksa JSON pada localStorage dengan key "${STORAGE_KEY}" lalu muat ulang halaman.`),
+    );
+  }
+
+  function updateClock() {
+    const now = new Date();
+    if (dateElement) {
+      dateElement.textContent = new Intl.DateTimeFormat("id-ID", {
+        weekday: "long", day: "numeric", month: "long", year: "numeric",
+      }).format(now);
+    }
+    if (clockElement) {
+      clockElement.textContent = new Intl.DateTimeFormat("id-ID", {
+        hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+      }).format(now);
+    }
+  }
+
+  function stopClock() {
+    if (clockInterval !== null) window.clearInterval(clockInterval);
+    clockInterval = null;
+    clockElement = null;
+    dateElement = null;
+  }
+
+  function pageHeader(eyebrow, title, description, action = null) {
+    const header = element("div", "mb-8 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between");
+    const copy = element("div");
+    append(copy,
+      element("p", "mb-2 text-sm font-semibold text-clinic-700", eyebrow),
+      element("h1", "text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl", title),
+      element("p", "mt-2 text-sm text-slate-500", description),
+    );
+    append(header, copy);
+    if (action) header.appendChild(action);
+    return header;
+  }
+
+  function statCard(title, value, note, accent) {
+    const card = element("article", "rounded-2xl border border-slate-200 bg-white p-5 shadow-sm");
+    const line = element("div", "flex items-start justify-between gap-3");
+    const copy = element("div");
+    append(copy,
+      element("p", "text-sm font-medium text-slate-500", title),
+      element("p", "mt-3 text-3xl font-bold tracking-tight text-slate-900", String(value)),
+    );
+    append(line, copy, element("span", "mt-1 h-3 w-3 shrink-0 rounded-full bg-clinic-500"));
+    line.lastElementChild.setAttribute("aria-hidden", "true");
+    append(card, line, element("p", "mt-4 text-xs leading-5 text-slate-500", note));
+    card.setAttribute("data-accent", accent);
+    return card;
+  }
+
+  function renderPatientRows(entries, tbody) {
+    tbody.replaceChildren();
+    if (!entries.length) {
+      const row = element("tr");
+      const cell = element("td", "px-5 py-10 text-center text-sm text-slate-500 sm:px-6", "Belum ada pasien masuk hari ini.");
+      cell.colSpan = 5;
+      append(tbody, append(row, cell));
+      return;
+    }
+    entries.forEach(({ patient, index, date }) => {
+      const row = element("tr", "transition hover:bg-slate-50");
+      const providers = patientProviders(patient).join(", ") || "Belum dicatat";
+      const time = new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit", hour12: false }).format(date);
+      [
+        [patientId(patient, index), "whitespace-nowrap px-5 py-4 font-medium text-clinic-700 sm:px-6"],
+        [patientName(patient), "whitespace-nowrap px-5 py-4 font-medium text-slate-800"],
+        [time, "whitespace-nowrap px-5 py-4 text-slate-600"],
+        [patientConsciousness(patient), "whitespace-nowrap px-5 py-4 text-slate-600"],
+        [providers, "whitespace-nowrap px-5 py-4 text-slate-600 sm:px-6"],
+      ].forEach(([value, classes]) => row.appendChild(element("td", classes, value)));
+      tbody.appendChild(row);
+    });
+  }
+
+  function patientTable(entries) {
+    const wrapper = element("div", "overflow-x-auto");
+    const table = element("table", "min-w-full divide-y divide-slate-100 text-left text-sm");
+    const thead = element("thead", "bg-slate-50/70 text-xs uppercase tracking-wide text-slate-500");
+    const headerRow = element("tr");
+    ["ID Pasien", "Nama Pasien", "Jam Masuk", "Tingkat Kesadaran", "Dokter / Tenaga Kesehatan"].forEach((title) => {
+      headerRow.appendChild(element("th", "whitespace-nowrap px-5 py-3.5 font-semibold sm:px-6", title));
+    });
+    append(thead, headerRow);
+    const tbody = element("tbody", "divide-y divide-slate-100");
+    renderPatientRows(entries, tbody);
+    append(table, thead, tbody);
+    return append(wrapper, table);
+  }
+
+  function renderDashboard() {
+    stopClock();
+    let patients;
+    try {
+      patients = readPatients();
+    } catch (error) {
+      showStorageError(error);
+      return;
+    }
+
+    const todayPatients = patientsForToday(patients);
+    const emergencyCount = patients.filter((patient) => {
+      const awareness = patientConsciousness(patient).toLocaleLowerCase("id").replace(/\s+/g, " ");
+      return awareness !== "tidak dicatat" && awareness !== "compos mentis";
+    }).length;
+
+    app.replaceChildren();
+    const heading = pageHeader(
+      "Ringkasan klinik",
+      "Dashboard",
+      "Pantau aktivitas pasien dan pelayanan Klinik Anggi hari ini.",
+      button("Input Pasien Baru", "inline-flex items-center justify-center rounded-lg bg-clinic-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-clinic-800", "new-patient"),
+    );
+    const dateTime = element("section", "mb-6 flex flex-col gap-2 rounded-2xl border border-clinic-100 bg-clinic-50 px-5 py-4 sm:flex-row sm:items-center sm:justify-between", null);
+    dateElement = element("p", "text-sm font-medium capitalize text-clinic-800");
+    clockElement = element("p", "font-mono text-2xl font-semibold tabular-nums tracking-tight text-clinic-800");
+    clockElement.setAttribute("aria-label", "Jam digital");
+    append(dateTime, dateElement, clockElement);
+    updateClock();
+    clockInterval = window.setInterval(() => {
+      updateClock();
+      if (dateKey(new Date()) !== dateKeyFromDateText(dateElement.textContent)) renderDashboard();
+    }, 1000);
+
+    const stats = element("section", "grid gap-4 sm:grid-cols-2 xl:grid-cols-4");
+    stats.setAttribute("aria-label", "Statistik pasien hari ini");
+    append(stats,
+      statCard("Pasien masuk hari ini", todayPatients.length, "Berdasarkan tanggal masuk pasien", "today"),
+      statCard("Total pasien terdaftar", patients.length, "Seluruh data pasien tersimpan", "total"),
+      statCard("Pasien darurat", emergencyCount, "Kesadaran selain Compos Mentis", "emergency"),
+      statCard("Tenaga kesehatan hari ini", providerCount(todayPatients), "Dokter / tenaga kesehatan unik", "providers"),
+    );
+
+    const tableCard = element("section", "mt-8 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm");
+    const tableHeading = element("div", "flex flex-col gap-3 border-b border-slate-100 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-6");
+    const tableCopy = element("div");
+    append(tableCopy,
+      element("h2", "font-semibold text-slate-900", "Pasien masuk hari ini"),
+      element("p", "mt-1 text-sm text-slate-500", `${todayPatients.length} pasien tercatat hari ini`),
+    );
+    append(tableHeading, tableCopy, button("Daftar Pasien", "self-start text-sm font-semibold text-clinic-700 hover:text-clinic-800", "patients"));
+    append(tableCard, tableHeading, patientTable(todayPatients));
+
+    const quickActions = element("div", "mt-5 flex flex-col gap-3 sm:flex-row");
+    append(quickActions,
+      button("Lihat Daftar Pasien", "rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50", "patients"),
+      button("Input Pasien Baru", "rounded-lg bg-clinic-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-clinic-800", "new-patient"),
+    );
+    append(app, heading, dateTime, stats, tableCard, quickActions);
+  }
+
+  function dateKeyFromDateText(text) {
+    const parts = text.match(/(\d{1,2})\s+([^\s]+)\s+(\d{4})/);
+    if (!parts) return dateKey(new Date());
+    const month = new Map([
+      ["januari", 0], ["februari", 1], ["maret", 2], ["april", 3], ["mei", 4], ["juni", 5],
+      ["juli", 6], ["agustus", 7], ["september", 8], ["oktober", 9], ["november", 10], ["desember", 11],
+    ]).get(parts[2].toLocaleLowerCase("id"));
+    if (month === undefined) return dateKey(new Date());
+    return dateKey(new Date(Number(parts[3]), month, Number(parts[1])));
+  }
+
+  function renderPatients() {
+    stopClock();
+    let patients;
+    try {
+      patients = readPatients();
+    } catch (error) {
+      showStorageError(error);
+      return;
+    }
+    app.replaceChildren();
+    const heading = pageHeader("Data klinik", "Daftar Pasien", "Seluruh pasien yang tersimpan di perangkat ini.", button("Input Pasien Baru", "rounded-lg bg-clinic-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-clinic-800", "new-patient"));
+    const entries = patients.map((patient, index) => ({ patient, index, date: patientDate(patient) })).filter((entry) => entry.date).sort((a, b) => b.date - a.date);
+    const card = element("section", "overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm");
+    const tableHeading = element("div", "border-b border-slate-100 px-5 py-5");
+    append(tableHeading,
+      element("h2", "font-semibold text-slate-900", "Daftar pasien"),
+      element("p", "mt-1 text-sm text-slate-500", `${patients.length} pasien terdaftar`),
+    );
+    append(card, tableHeading, patientTable(entries));
+    append(app, heading, card);
+  }
+
+  function field(labelText, name, type, options = {}) {
+    const label = element("label", "block");
+    label.appendChild(element("span", "mb-2 block text-sm font-medium text-slate-700", labelText));
+    let input;
+    if (type === "select") {
+      input = element("select", "w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-clinic-600 focus:ring-2 focus:ring-clinic-100");
+      const placeholder = element("option", "", options.placeholder || "Pilih opsi");
+      placeholder.value = "";
+      input.appendChild(placeholder);
+      options.values.forEach((value) => {
+        const option = element("option", "", value);
+        option.value = value;
+        input.appendChild(option);
+      });
+    } else {
+      input = element("input", "w-full rounded-lg border border-slate-200 px-3.5 py-2.5 text-sm outline-none transition placeholder:text-slate-400 focus:border-clinic-600 focus:ring-2 focus:ring-clinic-100");
+      input.type = type;
+      if (options.placeholder) input.placeholder = options.placeholder;
+      if (options.min !== undefined) input.min = String(options.min);
+      if (options.max !== undefined) input.max = String(options.max);
+      if (options.maxLength) input.maxLength = options.maxLength;
+      if (options.autocomplete) input.autocomplete = options.autocomplete;
+    }
+    input.name = name;
+    input.required = true;
+    label.appendChild(input);
+    return label;
+  }
+
+  function renderPatientForm() {
+    stopClock();
+    app.replaceChildren();
+    const heading = pageHeader("Data klinik", "Input Pasien Baru", "Masukkan data pasien untuk disimpan di localStorage.");
+    const form = element("form", "max-w-3xl rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8");
+    form.appendChild(element("div", "mb-6 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-5 text-amber-800", "Data disimpan hanya pada browser/perangkat ini. Jangan masukkan data pasien nyata tanpa perlindungan dan otorisasi yang sesuai."));
+    const fields = element("div", "grid gap-5 sm:grid-cols-2");
+    append(fields,
+      field("Nama lengkap", "nama", "text", { placeholder: "Masukkan nama lengkap", maxLength: 100, autocomplete: "name" }),
+      field("Jenis kelamin", "jenisKelamin", "select", { values: ["Perempuan", "Laki-laki"] }),
+      field("Usia", "usia", "number", { placeholder: "Contoh: 30", min: 0, max: 120 }),
+      field("Tingkat kesadaran", "tingkatKesadaran", "select", { values: ["Compos Mentis", "Apatis", "Somnolen", "Sopor", "Koma"] }),
+      field("Dokter / tenaga kesehatan", "tenagaKesehatan", "text", { placeholder: "Nama petugas yang menangani", maxLength: 100 }),
+    );
+    fields.lastElementChild.classList.add("sm:col-span-2");
+    const actions = element("div", "mt-8 flex flex-col-reverse gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:justify-end");
+    const cancel = button("Batal", "rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600 transition hover:bg-slate-50", "dashboard");
+    const submit = element("button", "rounded-lg bg-clinic-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-clinic-800", "Simpan Pasien");
+    submit.type = "submit";
+    append(actions, cancel, submit);
+    append(form, fields, actions);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (!form.reportValidity()) return;
+      const data = new FormData(form);
+      let patients;
+      try {
+        patients = readPatients();
+        const patient = {
+          id: `P-${String(Date.now()).slice(-8)}`,
+          nama: String(data.get("nama")).trim(),
+          jenisKelamin: String(data.get("jenisKelamin")),
+          usia: Number(data.get("usia")),
+          tingkatKesadaran: String(data.get("tingkatKesadaran")),
+          tenagaKesehatan: String(data.get("tenagaKesehatan")).trim(),
+          tanggalMasuk: new Date().toISOString(),
+        };
+        patients.push(patient);
+        savePatients(patients);
+      } catch (error) {
+        showAlert({ icon: "error", title: "Gagal menyimpan pasien", text: error.message });
+        return;
+      }
+      showAlert({ icon: "success", title: "Pasien tersimpan", text: "Data pasien berhasil disimpan di localStorage." });
+      setPage("dashboard");
+    });
+    append(app, heading, form);
+  }
 
   function setPage(page) {
     currentPage = page;
-    menu.classList.remove("block");
-    menu.classList.add("hidden");
-    menuButton.setAttribute("aria-expanded", "false");
+    if (menu) {
+      menu.classList.remove("block");
+      menu.classList.add("hidden");
+    }
+    if (menuButton) menuButton.setAttribute("aria-expanded", "false");
     document.querySelectorAll(".nav-link").forEach((link) => {
       const active = link.dataset.page === page;
       link.classList.toggle("bg-clinic-50", active);
@@ -44,79 +422,22 @@
     else renderDashboard();
   }
 
-  function pageHeader(eyebrow, title, description, action = "") {
-    return `<div class="mb-8 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div><p class="mb-2 text-sm font-semibold text-clinic-700">${eyebrow}</p><h1 class="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">${title}</h1><p class="mt-2 text-sm text-slate-500">${description}</p></div>${action}</div>`;
-  }
-
-  function renderDashboard() {
-    app.innerHTML = `${pageHeader("Selamat datang", "Dashboard", "Ringkasan aktivitas Klinik Anggi hari ini.", `<button type="button" data-page="new-patient" class="inline-flex items-center justify-center gap-2 rounded-lg bg-clinic-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-clinic-800">${icon("plus", "h-4 w-4")} Input pasien</button>`)}
-      <section class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-label="Ringkasan klinik">
-        ${statCard("Total pasien", patients.length, "Terdaftar di demo ini", "patients")}
-        ${statCard("Kunjungan hari ini", "08", "Jadwal pelayanan klinik", "calendar")}
-        ${statCard("Pasien baru", "03", "Pada bulan ini", "plus")}
-      </section>
-      <section class="mt-8 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <div class="flex flex-col gap-3 border-b border-slate-100 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-6"><div><h2 class="font-semibold text-slate-900">Pasien terbaru</h2><p class="mt-1 text-sm text-slate-500">Daftar pasien yang terakhir tercatat</p></div><button type="button" data-page="patients" class="inline-flex items-center gap-2 self-start text-sm font-semibold text-clinic-700 hover:text-clinic-800">Lihat semua ${icon("arrow", "h-4 w-4")}</button></div>
-        <div class="overflow-x-auto">${patientTable(patients.slice(0, 3))}</div>
-      </section>
-      <p class="mt-5 text-xs leading-5 text-slate-400">Informasi di halaman ini hanya contoh untuk demonstrasi. Jangan gunakan untuk menyimpan rekam medis atau data pribadi pasien.</p>`;
-  }
-
-  function statCard(title, value, note, iconName) {
-    return `<article class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div class="flex items-start justify-between"><div><p class="text-sm font-medium text-slate-500">${title}</p><p class="mt-3 text-3xl font-bold tracking-tight text-slate-900">${value}</p></div><span class="flex h-11 w-11 items-center justify-center rounded-xl bg-clinic-50 text-clinic-700">${icon(iconName)}</span></div><p class="mt-4 text-xs text-slate-500">${note}</p></article>`;
-  }
-
-  function patientTable(rows) {
-    if (!rows.length) return '<div class="px-6 py-12 text-center text-sm text-slate-500">Pasien tidak ditemukan.</div>';
-    return `<table class="min-w-full divide-y divide-slate-100 text-left text-sm"><thead class="bg-slate-50/70 text-xs uppercase tracking-wide text-slate-500"><tr><th class="px-5 py-3.5 font-semibold sm:px-6">ID Pasien</th><th class="px-5 py-3.5 font-semibold">Nama</th><th class="px-5 py-3.5 font-semibold">Jenis kelamin</th><th class="px-5 py-3.5 font-semibold">Usia</th><th class="px-5 py-3.5 font-semibold sm:px-6">Kunjungan terakhir</th></tr></thead><tbody class="divide-y divide-slate-100">${rows.map((patient) => `<tr class="hover:bg-slate-50/70"><td class="whitespace-nowrap px-5 py-4 font-medium text-clinic-700 sm:px-6">${escapeHtml(patient.id)}</td><td class="whitespace-nowrap px-5 py-4 font-medium text-slate-800">${escapeHtml(patient.name)}</td><td class="whitespace-nowrap px-5 py-4 text-slate-600">${escapeHtml(patient.gender)}</td><td class="whitespace-nowrap px-5 py-4 text-slate-600">${escapeHtml(patient.age)} tahun</td><td class="whitespace-nowrap px-5 py-4 text-slate-600 sm:px-6">${escapeHtml(patient.visit)}</td></tr>`).join("")}</tbody></table>`;
-  }
-
-  function renderPatients() {
-    app.innerHTML = `${pageHeader("Data klinik", "Daftar Pasien", "Cari dan lihat daftar pasien yang terdaftar.", `<button type="button" data-page="new-patient" class="inline-flex items-center justify-center gap-2 rounded-lg bg-clinic-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-clinic-800">${icon("plus", "h-4 w-4")} Input pasien</button>`)}
-      <section class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"><div class="border-b border-slate-100 p-4 sm:p-5"><label class="relative block max-w-md">${icon("search", "pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400")}<span class="sr-only">Cari pasien</span><input id="patient-search" type="search" placeholder="Cari nama atau ID pasien..." class="w-full rounded-lg border border-slate-200 py-2.5 pl-10 pr-3 text-sm outline-none transition placeholder:text-slate-400 focus:border-clinic-600 focus:ring-2 focus:ring-clinic-100" /></label></div><div id="patient-table" class="overflow-x-auto">${patientTable(patients)}</div></section>
-      <p class="mt-5 text-xs leading-5 text-slate-400">Data contoh hanya tersimpan sementara di browser dan akan direset saat halaman dimuat ulang.</p>`;
-    document.getElementById("patient-search").addEventListener("input", (event) => {
-      const query = event.target.value.trim().toLocaleLowerCase("id");
-      const filtered = patients.filter((patient) => `${patient.id} ${patient.name}`.toLocaleLowerCase("id").includes(query));
-      document.getElementById("patient-table").innerHTML = patientTable(filtered);
-    });
-  }
-
-  function renderPatientForm() {
-    app.innerHTML = `${pageHeader("Data klinik", "Input Pasien", "Tambahkan data dasar pasien ke daftar demo.")}
-      <form id="patient-form" class="max-w-3xl rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
-        <div class="grid gap-5 sm:grid-cols-2">
-          <label class="block sm:col-span-2"><span class="mb-2 block text-sm font-medium text-slate-700">Nama lengkap</span><input name="name" required maxlength="100" autocomplete="name" placeholder="Masukkan nama lengkap" class="w-full rounded-lg border border-slate-200 px-3.5 py-2.5 text-sm outline-none transition placeholder:text-slate-400 focus:border-clinic-600 focus:ring-2 focus:ring-clinic-100" /></label>
-          <label class="block"><span class="mb-2 block text-sm font-medium text-slate-700">Jenis kelamin</span><select name="gender" required class="w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-clinic-600 focus:ring-2 focus:ring-clinic-100"><option value="">Pilih jenis kelamin</option><option>Perempuan</option><option>Laki-laki</option></select></label>
-          <label class="block"><span class="mb-2 block text-sm font-medium text-slate-700">Usia</span><div class="relative"><input name="age" type="number" min="0" max="120" required placeholder="Contoh: 30" class="w-full rounded-lg border border-slate-200 px-3.5 py-2.5 pr-14 text-sm outline-none transition placeholder:text-slate-400 focus:border-clinic-600 focus:ring-2 focus:ring-clinic-100" /><span class="absolute right-3.5 top-1/2 -translate-y-1/2 text-sm text-slate-400">tahun</span></div></label>
-        </div>
-        <div class="mt-8 flex flex-col-reverse gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:justify-end"><button type="button" data-page="patients" class="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600 transition hover:bg-slate-50">Batal</button><button type="submit" class="rounded-lg bg-clinic-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-clinic-800">Simpan pasien</button></div>
-        <p class="mt-4 text-xs leading-5 text-slate-400">Demo saja: jangan masukkan informasi kesehatan atau data pasien sebenarnya.</p>
-      </form>`;
-    document.getElementById("patient-form").addEventListener("submit", (event) => {
-      event.preventDefault();
-      const formData = new FormData(event.currentTarget);
-      const nextId = `P-${String(patients.length + 1).padStart(3, "0")}`;
-      patients.unshift({ id: nextId, name: String(formData.get("name")).trim(), gender: String(formData.get("gender")), age: Number(formData.get("age")), visit: "Hari ini" });
-      modalContainer.innerHTML = "";
-      if (window.Swal) {
-        window.Swal.fire({ icon: "success", title: "Pasien ditambahkan", text: "Data contoh berhasil ditambahkan ke sesi ini.", confirmButtonColor: "#0f766e" }).then(() => setPage("patients"));
-      } else {
-        window.alert("Data contoh berhasil ditambahkan.");
-        setPage("patients");
-      }
-    });
-  }
-
   document.addEventListener("click", (event) => {
-    const pageButton = event.target.closest("[data-page]");
-    if (pageButton) setPage(pageButton.dataset.page);
+    const target = event.target instanceof Element ? event.target.closest("[data-page]") : null;
+    if (target) setPage(target.dataset.page);
   });
-  menuButton.addEventListener("click", () => {
-    const opening = menu.classList.contains("hidden");
-    menu.classList.toggle("hidden", !opening);
-    menu.classList.toggle("block", opening);
-    menuButton.setAttribute("aria-expanded", String(opening));
+  if (menuButton && menu) {
+    menuButton.addEventListener("click", () => {
+      const opening = menu.classList.contains("hidden");
+      menu.classList.toggle("hidden", !opening);
+      menu.classList.toggle("block", opening);
+      menuButton.setAttribute("aria-expanded", String(opening));
+    });
+  }
+  window.addEventListener("storage", (event) => {
+    if (event.key === STORAGE_KEY && currentPage === "dashboard") renderDashboard();
   });
-  setPage(currentPage);
+
+  window.renderDashboard = renderDashboard;
+  setPage("dashboard");
 })();
