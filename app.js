@@ -244,8 +244,11 @@
       const time = date
         ? new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit", hour12: false }).format(date)
         : "—";
+      const admissionDate = date
+        ? new Intl.DateTimeFormat("id-ID", { day: "2-digit", month: "short", year: "numeric" }).format(date)
+        : "—";
       const values = includeActions
-        ? [patientId(patient, index), patientName(patient), displayValue(firstValue(patient, FIELD_KEYS.nationalId)), time]
+        ? [patientId(patient, index), patientName(patient), displayValue(firstValue(patient, FIELD_KEYS.nationalId)), admissionDate]
         : [patientId(patient, index), patientName(patient), time, patientConsciousness(patient), patientProviders(patient).join(", ") || "Belum dicatat"];
       values.forEach((value) => row.appendChild(element("td", "whitespace-nowrap px-5 py-4 text-slate-600 sm:px-6", value)));
       if (includeActions) {
@@ -443,7 +446,7 @@
       element("h2", "mt-1 text-xl font-bold text-slate-900", patientName(patient)),
       element("p", "mt-1 text-sm text-slate-500", `No. RM: ${patientId(patient, index)}`),
     );
-    titleBlock.lastElementChild.id = "patient-detail-title";
+    titleBlock.children[1].id = "patient-detail-title";
     const closeTop = button("Tutup", "rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50");
     closeTop.setAttribute("aria-label", "Tutup detail pasien");
     closeTop.dataset.action = "close-detail";
